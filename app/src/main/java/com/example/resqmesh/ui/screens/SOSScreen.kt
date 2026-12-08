@@ -22,19 +22,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.resqmesh.data.repository.ChatRepository
+import com.example.resqmesh.domain.models.ChatMessage
 import com.example.resqmesh.service.GattClientManager
 import com.example.resqmesh.service.MeshManager
 import com.example.resqmesh.ui.theme.ResQmeshTheme
 import com.example.resqmesh.util.DiscoveredPeer
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.util.UUID
 
 @Composable
 fun SOSScreen(onBackClick: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val clientManager = remember { GattClientManager(context) }
     val scanner = MeshManager.getScanner()
     val peers by (scanner?.foundPeers ?: MutableStateFlow(emptyList<DiscoveredPeer>())).collectAsState()
-    
+
     var isBroadcasting by remember { mutableStateOf(false) }
 
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
@@ -60,11 +66,10 @@ fun SOSScreen(onBackClick: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF1A1A1A)), // Dark emergency theme
+            .background(Color(0xFF1A1A1A)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top Section
         Column(
             modifier = Modifier.padding(top = 60.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -83,16 +88,13 @@ fun SOSScreen(onBackClick: () -> Unit) {
             )
         }
 
-        // Animated Radar Section
         Box(contentAlignment = Alignment.Center, modifier = Modifier.size(300.dp)) {
-            // Pulse circle
             Box(
                 modifier = Modifier
                     .size(150.dp)
                     .scale(scale)
                     .background(Color.Red.copy(alpha = alpha), CircleShape)
             )
-            // Center icon
             Surface(
                 shape = CircleShape,
                 color = Color.Red,
@@ -107,7 +109,6 @@ fun SOSScreen(onBackClick: () -> Unit) {
             }
         }
 
-        // Bottom Actions
         Column(
             modifier = Modifier
                 .padding(bottom = 48.dp)
@@ -115,42 +116,68 @@ fun SOSScreen(onBackClick: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Button(
-                onClick = { 
+                onClick = {
+                    if (isBroadcasting) return@Button
+                    isBroadcasting = true
+
                     val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-                    var locationText = "GPS Fixed: N/A"
+                    var locationText = "GPS: N/A"
                     try {
                         val lastLoc = locationManager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
                             ?: locationManager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
                         if (lastLoc != null) {
-                            val lat = String.format("%.4f", lastLoc.latitude)
-                            val lon = String.format("%.4f", lastLoc.longitude)
-                            locationText = "Location: Lat $lat, Lon $lon"
+                            val lat = String.format("%.3f", lastLoc.latitude)
+                            val lon = String.format("%.3f", lastLoc.longitude)
+                            locationText = "Lat $lat, Lon $lon"
                         }
                     } catch (e: SecurityException) {
                         e.printStackTrace()
                     }
 
-                    val sosPayload = "🚨 CRITICAL SOS: Medical Help Needed! $locationText"
+                    val sosPayload = "🚨 CRITICAL SOS: Medical Help! $locationText"
+                    val shortId = UUID.randomUUID().toString().take(8)
+
+                    // 1. Save local outgoing message
+                    val outgoingSos = ChatMessage(
+                        messageId = shortId,
+                        senderId = "ME",
+                        destinationId = "BROADCAST",
+                        text = sosPayload,
+                        isFromMe = true,
+                        timestamp = System.currentTimeMillis(),
+                        ttl = 3,
+                        isEmergency = true
+                    )
+                    ChatRepository.addMessage(outgoingSos)
+
+                    // 2. Broadcast via LoRa Transceiver
                     val loraManager = MeshManager.getLoraManager()
                     val loraSent = loraManager?.sendLoraMessage(
                         text = sosPayload,
                         destinationId = "BROADCAST",
-                        isEmergency = true
+                        isEmergency = true,
+                        existingMessageId = shortId
                     ) ?: false
 
-                    if (peers.isNotEmpty()) {
-                        isBroadcasting = true
+                    // 3. Broadcast via Direct BLE if nearby peers exist
+                    val activeBlePeers = peers.filter { it.isDirectBle }.map { it.id }
+                    if (activeBlePeers.isNotEmpty()) {
                         clientManager.broadcastToAll(
-                            peers.map { it.id },
+                            activeBlePeers,
                             sosPayload,
                             isEmergency = true
                         )
                     }
 
-                    if (loraSent || peers.isNotEmpty()) {
+                    if (loraSent || activeBlePeers.isNotEmpty()) {
                         Toast.makeText(context, "🚨 SOS Emergency Broadcast Sent!", Toast.LENGTH_LONG).show()
                     } else {
-                        Toast.makeText(context, "Saved SOS Broadcast ($locationText)", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "Saved SOS Broadcast locally ($locationText)", Toast.LENGTH_LONG).show()
+                    }
+
+                    scope.launch {
+                        delay(2500)
+                        isBroadcasting = false
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -163,7 +190,7 @@ fun SOSScreen(onBackClick: () -> Unit) {
                     Text("I Need Medical Help")
                 }
             }
-            
+
             OutlinedButton(
                 onClick = onBackClick,
                 modifier = Modifier.fillMaxWidth(),
@@ -177,8 +204,9 @@ fun SOSScreen(onBackClick: () -> Unit) {
         }
     }
 }
+
 @Preview(showBackground = true)
 @Composable
-fun SOSScrennPreview () {
-    ResQmeshTheme() { SOSScreen {  }}
+fun SOSScrennPreview() {
+    ResQmeshTheme() { SOSScreen { } }
 }
