@@ -134,46 +134,46 @@ fun SOSScreen(onBackClick: () -> Unit) {
                         e.printStackTrace()
                     }
 
-                    val sosPayload = "🚨 CRITICAL SOS: Medical Help! $locationText"
                     val shortId = UUID.randomUUID().toString().take(8)
+                    val bleText = "🚨 SOS Medical Help! $locationText"
+                    val loraText = "SOS Medical Help! $locationText"
 
                     // 1. Save local outgoing message
-                    val outgoingSos = ChatMessage(
-                        messageId = shortId,
-                        senderId = "ME",
-                        destinationId = "BROADCAST",
-                        text = sosPayload,
-                        isFromMe = true,
-                        timestamp = System.currentTimeMillis(),
-                        ttl = 3,
-                        isEmergency = true
+                    ChatRepository.addMessage(
+                        ChatMessage(
+                            messageId = shortId,
+                            senderId = "ME",
+                            destinationId = "BROADCAST",
+                            text = bleText,
+                            isFromMe = true,
+                            timestamp = System.currentTimeMillis(),
+                            ttl = 3,
+                            isEmergency = true
+                        )
                     )
-                    ChatRepository.addMessage(outgoingSos)
 
-                    // 2. Broadcast via LoRa Transceiver
-                    val loraManager = MeshManager.getLoraManager()
-                    val loraSent = loraManager?.sendLoraMessage(
-                        text = sosPayload,
+                    // 2. Broadcast via LoRa Transceiver (repeated 3 times 4.5s apart for max reliability)
+                    val loraQueued = MeshManager.getLoraManager()?.sendLoraMessage(
+                        text = loraText,
                         destinationId = "BROADCAST",
                         isEmergency = true,
-                        existingMessageId = shortId
+                        existingMessageId = shortId,
+                        repeatCount = 3
                     ) ?: false
 
                     // 3. Broadcast via Direct BLE if nearby peers exist
                     val activeBlePeers = peers.filter { it.isDirectBle }.map { it.id }
                     if (activeBlePeers.isNotEmpty()) {
-                        clientManager.broadcastToAll(
-                            activeBlePeers,
-                            sosPayload,
-                            isEmergency = true
-                        )
+                        clientManager.broadcastToAll(activeBlePeers, bleText, isEmergency = true)
                     }
 
-                    if (loraSent || activeBlePeers.isNotEmpty()) {
-                        Toast.makeText(context, "🚨 SOS Emergency Broadcast Sent!", Toast.LENGTH_LONG).show()
-                    } else {
-                        Toast.makeText(context, "Saved SOS Broadcast locally ($locationText)", Toast.LENGTH_LONG).show()
+                    val toastMsg = when {
+                        loraQueued && activeBlePeers.isNotEmpty() -> "🚨 SOS sent via BLE + LoRa (3x Redundant)"
+                        loraQueued -> "🚨 SOS queued to LoRa node (3x Redundant)"
+                        activeBlePeers.isNotEmpty() -> "🚨 SOS sent via BLE (LoRa node offline)"
+                        else -> "SOS saved locally ($locationText)"
                     }
+                    Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
 
                     scope.launch {
                         delay(2500)

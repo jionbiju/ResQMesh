@@ -6,6 +6,7 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -112,12 +113,12 @@ class LoraManager(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun connectToDevice(device: BluetoothDevice, nodeName: String) {
+        stopLoraScan()
         _connectedNodeName.value = "Connecting to $nodeName..."
         connectedGatt?.close()
         connectedGatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt?, status: Int, newState: Int) {
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                    _isConnectedToLoraNode.value = true
                     _connectedNodeName.value = nodeName
                     Log.d("LoraManager", "Connected to $nodeName via BLE! Requesting MTU 512...")
                     gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
@@ -163,7 +164,8 @@ class LoraManager(private val context: Context) {
                         @Suppress("DEPRECATION")
                         gatt.writeDescriptor(descriptor)
                     }
-                    Log.d("LoraManager", "LoRa TX Notification enabled successfully.")
+                    _isConnectedToLoraNode.value = true
+                    Log.d("LoraManager", "LoRa TX Notification enabled successfully. Ready!")
                     startLoraHeartbeat()
                 }
             }
@@ -224,11 +226,13 @@ class LoraManager(private val context: Context) {
                     return@launch
                 }
 
+                val senderName = if (message.senderId.isNotBlank() && message.senderId != "ME") message.senderId else "Remote Node"
+
                 // Register the remote LoRa sender in BleScanner so they appear on the HomeScreen!
-                if (message.senderId.isNotBlank() && message.senderId != "ME" && message.senderId != "BROADCAST") {
+                if (senderName != "BROADCAST") {
                     MeshManager.getScanner()?.addRelayedPeer(
-                        peerId = message.senderId,
-                        peerName = message.senderId,
+                        peerId = senderName,
+                        peerName = senderName,
                         relayedByAddress = "LoRa-433MHz"
                     )
                 }
@@ -245,6 +249,7 @@ class LoraManager(private val context: Context) {
 
                 if (isIntendedForMe) {
                     val receivedMessage = message.copy(
+                        senderId = senderName,
                         text = decryptedText,
                         isFromMe = false
                     )
@@ -254,7 +259,7 @@ class LoraManager(private val context: Context) {
                     if (receivedMessage.isEmergency) {
                         NotificationHelper.showEmergencyNotification(
                             context,
-                            receivedMessage.senderId,
+                            senderName,
                             decryptedText
                         )
                     }
@@ -270,7 +275,36 @@ class LoraManager(private val context: Context) {
         text: String,
         destinationId: String = "BROADCAST",
         isEmergency: Boolean = false,
-        existingMessageId: String? = null
+        existingMessageId: String? = null,
+        repeatCount: Int = 1
+    ): Boolean {
+        if (!_isConnectedToLoraNode.value) {
+            Log.w("LoraManager", "Cannot send LoRa message: ESP32 node not connected via BLE!")
+            return false
+        }
+
+        val msgId = (existingMessageId ?: UUID.randomUUID().toString()).take(8)
+
+        if (repeatCount > 1) {
+            scope.launch {
+                for (i in 0 until repeatCount) {
+                    if (!_isConnectedToLoraNode.value) break
+                    executeSingleLoraSend(text, destinationId, isEmergency, msgId)
+                    if (i < repeatCount - 1) delay(4500)
+                }
+            }
+            return true
+        }
+
+        return executeSingleLoraSend(text, destinationId, isEmergency, msgId)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun executeSingleLoraSend(
+        text: String,
+        destinationId: String,
+        isEmergency: Boolean,
+        msgId: String
     ): Boolean {
         val char = rxCharacteristic
         val gatt = connectedGatt
@@ -279,11 +313,9 @@ class LoraManager(private val context: Context) {
         }
 
         val myName = MeshManager.activeUserName
+        val textToSend = if (text.length > 120) text.take(120) else text
         val dummySecret = "ResQmeshSecretKey123456789012345".toByteArray()
-        val encryptedText = cryptoHelper.encrypt(text, dummySecret) ?: text
-
-        // Short 8-char messageId saves 28 bytes so the JSON fits inside SX1278's 255-byte FIFO
-        val msgId = (existingMessageId ?: UUID.randomUUID().toString()).take(8)
+        val encryptedText = cryptoHelper.encrypt(textToSend, dummySecret) ?: textToSend
 
         val wireMessage = ChatMessage(
             messageId = msgId,
@@ -304,11 +336,16 @@ class LoraManager(private val context: Context) {
         }
 
         return try {
-            @Suppress("DEPRECATION")
-            char.value = payloadBytes
-            char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            @Suppress("DEPRECATION")
-            gatt.writeCharacteristic(char)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val status = gatt.writeCharacteristic(char, payloadBytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+                status == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                char.value = payloadBytes
+                char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                gatt.writeCharacteristic(char)
+            }
         } catch (e: Exception) {
             Log.e("LoraManager", "Error writing to LoRa node: ${e.message}")
             false
