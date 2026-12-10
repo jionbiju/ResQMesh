@@ -29,7 +29,7 @@ object ChatRepository {
         if (database == null) {
             Log.d("ChatRepository", "Initializing Database...")
             database = AppDatabase.getInstance(context)
-            
+
             repositoryScope.launch {
                 database?.messageDao()?.getAllMessages()?.collect { entities ->
                     Log.d("ChatRepository", "Loaded ${entities.size} messages from DB")
@@ -65,12 +65,12 @@ object ChatRepository {
             _allMessages.value = currentList
             return
         }
-        
+
         repositoryScope.launch {
             try {
                 db.messageDao().insertMessage(MessageEntity.fromDomainModel(message))
                 Log.d("ChatRepository", "Message saved to DB: ${message.messageId}")
-                
+
                 if (message.isEmergency && !message.isFromMe) {
                     _emergencyEvents.emit(message)
                 }
@@ -94,19 +94,25 @@ object ChatRepository {
         }
     }
 
-    fun clearChatWithPeer(peerId: String) {
+    fun clearChatWithPeer(peerId: String, peerName: String = "") {
         val db = database
         repositoryScope.launch {
             try {
                 if (db != null) {
-                    db.messageDao().deleteMessagesWithPeer(peerId)
+                    db.messageDao().deleteMessagesWithPeer(peerId, peerName)
                 }
-                _allMessages.value = _allMessages.value.filter { 
-                    it.senderId != peerId && it.destinationId != peerId && (it.destinationId != "BROADCAST" || peerId != "BROADCAST") 
+                _allMessages.value = _allMessages.value.filter { msg ->
+                    if (peerId == "BROADCAST" || peerName == "BROADCAST") {
+                        msg.destinationId != "BROADCAST"
+                    } else {
+                        val matchesPeerId = msg.senderId.equals(peerId, ignoreCase = true) || msg.destinationId.equals(peerId, ignoreCase = true)
+                        val matchesPeerName = peerName.isNotBlank() && (msg.senderId.equals(peerName, ignoreCase = true) || msg.destinationId.equals(peerName, ignoreCase = true))
+                        !matchesPeerId && !matchesPeerName
+                    }
                 }
-                Log.d("ChatRepository", "Cleared chat history for $peerId")
+                Log.d("ChatRepository", "Cleared chat history for peerId=$peerId, peerName=$peerName")
             } catch (e: Exception) {
-                Log.e("ChatRepository", "Error clearing chat with $peerId: ${e.message}")
+                Log.e("ChatRepository", "Error clearing chat with $peerId/$peerName: ${e.message}")
             }
         }
     }

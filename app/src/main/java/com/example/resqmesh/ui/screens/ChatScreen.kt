@@ -311,7 +311,7 @@ fun ChatScreen(peerId: String, peerName: String, onBackClick: () -> Unit) {
             confirmButton = {
                 TextButton(
                     onClick = {
-                        ChatRepository.clearChatWithPeer(peerId)
+                        ChatRepository.clearChatWithPeer(peerId, livePeerName)
                         showClearDialog = false
                         Toast.makeText(context, "Chat history cleared", Toast.LENGTH_SHORT).show()
                     }
