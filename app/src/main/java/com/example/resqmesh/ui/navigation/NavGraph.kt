@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -20,7 +20,7 @@ sealed class Screen(val route: String, val title: String = "", val icon: ImageVe
     object Splash : Screen("splash")
     object Login : Screen("login")
     object Profile : Screen("profile", "Profile", Icons.Default.Person)
-    object Home : Screen("home", "Messages", Icons.Default.Chat)
+    object Home : Screen("home", "Messages", Icons.AutoMirrored.Filled.Chat)
     object Tools : Screen("tools", "Tools", Icons.Default.Build)
     object SurvivalGuide : Screen("survival_guide")
     object SignalFinder : Screen("signal_finder")
@@ -45,12 +45,12 @@ fun NavGraph(navController: NavHostController) {
             SplashScreen(onTimeout = {
                 scope.launch {
                     val name = storage.userName.first()
-                    if (name != null) {
+                    if (!name.isNullOrBlank()) {
                         navController.navigate(Screen.Home.route) {
                             popUpTo(Screen.Splash.route) { inclusive = true }
                         }
                     } else {
-                        navController.navigate(Screen.Login.route) {
+                        navController.navigate(Screen.Profile.route) {
                             popUpTo(Screen.Splash.route) { inclusive = true }
                         }
                     }
@@ -58,15 +58,16 @@ fun NavGraph(navController: NavHostController) {
             })
         }
         composable(Screen.Login.route) {
-            LoginScreen(
-                onLoginSuccess = { navController.navigate(Screen.Profile.route) },
-                onSkipLogin = { navController.navigate(Screen.Profile.route) }
-            )
+            ProfileScreen(onProfileComplete = {
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(Screen.Splash.route) { inclusive = true }
+                }
+            })
         }
         composable(Screen.Profile.route) {
             ProfileScreen(onProfileComplete = {
                 navController.navigate(Screen.Home.route) {
-                    popUpTo(Screen.Login.route) { inclusive = true }
+                    popUpTo(Screen.Splash.route) { inclusive = true }
                 }
             })
         }
@@ -88,6 +89,11 @@ fun NavGraph(navController: NavHostController) {
                 },
                 onNavigateToQrScanner = {
                     navController.navigate(Screen.QrScanner.route)
+                },
+                onResetProfile = {
+                    navController.navigate(Screen.Profile.route) {
+                        popUpTo(Screen.Home.route) { inclusive = true }
+                    }
                 },
                 scanResult = scanResult
             )

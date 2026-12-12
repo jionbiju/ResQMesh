@@ -27,12 +27,12 @@ fun HomeScreen(
     onNavigateToChat: (String, String) -> Unit,
     onNavigateToSOS: () -> Unit,
     onNavigateToQrScanner: () -> Unit,
+    onResetProfile: () -> Unit,
     scanResult: String? = null
 ) {
     var selectedTab by remember { mutableIntStateOf(if (scanResult != null) 2 else 0) }
     val context = LocalContext.current
 
-    // Initialize MeshManager with Application Context
     LaunchedEffect(Unit) {
         MeshManager.init(context)
     }
@@ -137,6 +137,7 @@ fun HomeScreen(
                 )
                 2 -> ProfileSettingsSection(
                     onScanClick = onNavigateToQrScanner,
+                    onResetProfile = onResetProfile,
                     scanResult = scanResult
                 )
             }
@@ -152,7 +153,8 @@ fun HomeScreenPreview() {
             onNavigateToSurvivalGuide = {},
             onNavigateToChat = { _, _ -> },
             onNavigateToSOS = {},
-            onNavigateToQrScanner = {}
+            onNavigateToQrScanner = {},
+            onResetProfile = {}
         )
     }
 }
