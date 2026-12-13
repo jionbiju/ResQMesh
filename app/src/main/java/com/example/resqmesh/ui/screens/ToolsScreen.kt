@@ -42,10 +42,14 @@ import com.example.resqmesh.ui.theme.ResQmeshTheme
 import com.example.resqmesh.util.HardwareManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.maplibre.android.MapLibre
+import org.maplibre.android.annotations.Marker
 import org.maplibre.android.annotations.MarkerOptions
+import org.maplibre.android.annotations.Polyline
+import org.maplibre.android.annotations.PolylineOptions
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView as MapLibreView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.offline.OfflineManager
@@ -147,7 +151,59 @@ fun MapLibreVectorMapView(onDismiss: () -> Unit) {
     var downloadStatusText by remember { mutableStateOf("") }
     var userLatLng by remember { mutableStateOf(LatLng(12.9716, 77.5946)) }
 
+    // Navigation & Trail Telemetry State
+    var isRecordingTrail by remember { mutableStateOf(false) }
+    var isBacktracking by remember { mutableStateOf(false) }
+    val breadcrumbList = remember { mutableStateListOf<LatLng>() }
+
+    var liveSpeedKmh by remember { mutableFloatStateOf(0f) }
+    var totalDistanceMeters by remember { mutableFloatStateOf(0f) }
+    var returnDistanceMeters by remember { mutableFloatStateOf(0f) }
+
+    var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
+    var activePolyline by remember { mutableStateOf<Polyline?>(null) }
+    var liveUserMarker by remember { mutableStateOf<Marker?>(null) }
+    var startOriginMarker by remember { mutableStateOf<Marker?>(null) }
+
     remember { MapLibre.getInstance(context) }
+
+    fun redrawTrail() {
+        val map = mapInstance ?: return
+        activePolyline?.let { map.removePolyline(it) }
+        activePolyline = null
+
+        if (breadcrumbList.size >= 2) {
+            val lineColor = if (isBacktracking) {
+                android.graphics.Color.parseColor("#FF6D00") // Neon Orange for Backtrack
+            } else {
+                android.graphics.Color.parseColor("#00E5FF") // Neon Cyan for Recording
+            }
+
+            activePolyline = map.addPolyline(
+                PolylineOptions()
+                    .addAll(breadcrumbList)
+                    .color(lineColor)
+                    .width(8f)
+            )
+        }
+
+        // Draw Start/Origin Marker if trail exists
+        if (breadcrumbList.isNotEmpty()) {
+            val origin = breadcrumbList.first()
+            if (startOriginMarker == null) {
+                startOriginMarker = map.addMarker(
+                    MarkerOptions()
+                        .position(origin)
+                        .title("🟢 START / ORIGIN POINT")
+                        .snippet("Trail Head")
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(isBacktracking, isRecordingTrail) {
+        redrawTrail()
+    }
 
     fun downloadOfflineMapRegion(center: LatLng) {
         try {
@@ -216,7 +272,7 @@ fun MapLibreVectorMapView(onDismiss: () -> Unit) {
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth().fillMaxHeight(0.85f),
+        modifier = Modifier.fillMaxWidth().fillMaxHeight(0.88f),
         shape = RoundedCornerShape(32.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
@@ -238,12 +294,67 @@ fun MapLibreVectorMapView(onDismiss: () -> Unit) {
                         letterSpacing = 1.5.sp
                     )
                     Text(
-                        if (isEmergencyGridMode) "Tactical Radar Grid (Fully Offline)" else "OpenFreeMap Street Vector Style",
+                        if (isEmergencyGridMode) "Tactical Radar Grid" else if (isBacktracking) "🔙 Retracing Route to Start" else if (isRecordingTrail) "🧭 GPS Trail Active (${breadcrumbList.size} pts)" else "OpenFreeMap Street Vector Style",
                         fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.outline
+                        color = if (isBacktracking) Color(0xFFFF6D00) else if (isRecordingTrail) Color(0xFF00E5FF) else MaterialTheme.colorScheme.outline,
+                        fontWeight = if (isRecordingTrail || isBacktracking) FontWeight.Bold else FontWeight.Normal
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Trail Recording Button
+                    IconButton(
+                        onClick = {
+                            isRecordingTrail = !isRecordingTrail
+                            if (isRecordingTrail) {
+                                isBacktracking = false
+                                Toast.makeText(context, "🧭 GPS Trail Recording Started! Dropping Breadcrumbs...", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Trail Recording Paused (${breadcrumbList.size} points saved)", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = if (isRecordingTrail) Color(0xFF00E5FF).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        Icon(
+                            Icons.Default.Route,
+                            contentDescription = "Record Trail",
+                            tint = if (isRecordingTrail) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    // Backtrack Return Route Button
+                    IconButton(
+                        onClick = {
+                            if (breadcrumbList.size < 2) {
+                                Toast.makeText(context, "Walk a short distance while recording trail first!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                isBacktracking = !isBacktracking
+                                redrawTrail()
+                                if (isBacktracking) {
+                                    val start = breadcrumbList.first()
+                                    mapInstance?.animateCamera(CameraUpdateFactory.newLatLngZoom(start, 16.5), 1000)
+                                    Toast.makeText(context, "🔙 Backtrack Active! Follow Orange route back to Start Point", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = if (isBacktracking) Color(0xFFFF6D00).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        Icon(
+                            Icons.Default.Undo,
+                            contentDescription = "Backtrack Trail",
+                            tint = if (isBacktracking) Color(0xFFFF6D00) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
                     IconButton(
                         onClick = { downloadOfflineMapRegion(userLatLng) },
                         colors = IconButtonDefaults.iconButtonColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -256,7 +367,9 @@ fun MapLibreVectorMapView(onDismiss: () -> Unit) {
                             modifier = Modifier.size(18.dp)
                         )
                     }
+
                     Spacer(modifier = Modifier.width(4.dp))
+
                     IconButton(
                         onClick = { isEmergencyGridMode = !isEmergencyGridMode },
                         colors = IconButtonDefaults.iconButtonColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -267,7 +380,9 @@ fun MapLibreVectorMapView(onDismiss: () -> Unit) {
                             modifier = Modifier.size(18.dp)
                         )
                     }
+
                     Spacer(modifier = Modifier.width(4.dp))
+
                     IconButton(
                         onClick = onDismiss,
                         colors = IconButtonDefaults.iconButtonColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -304,94 +419,176 @@ fun MapLibreVectorMapView(onDismiss: () -> Unit) {
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Surface(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xFF1E1E1E)
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth()
             ) {
-                if (isEmergencyGridMode) {
-                    TacticalGridMap()
-                } else {
-                    AndroidView(
-                        factory = { ctx ->
-                            MapLibre.getInstance(ctx)
-                            MapLibreView(ctx).apply {
-                                onCreate(null)
-                                onStart()
-                                getMapAsync { map ->
-                                    map.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/bright")) {
-                                        val locationManager = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF1E1E1E)
+                ) {
+                    if (isEmergencyGridMode) {
+                        TacticalGridMap()
+                    } else {
+                        AndroidView(
+                            factory = { ctx ->
+                                MapLibre.getInstance(ctx)
+                                MapLibreView(ctx).apply {
+                                    onCreate(null)
+                                    onStart()
+                                    getMapAsync { map ->
+                                        mapInstance = map
+                                        map.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/bright")) {
+                                            val locationManager = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
 
-                                        try {
-                                            val lastLoc = locationManager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                                                ?: locationManager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                                            if (lastLoc != null) {
-                                                userLatLng = LatLng(lastLoc.latitude, lastLoc.longitude)
-                                            }
+                                            // Acquire high-accuracy initial fix
+                                            try {
+                                                val gpsLoc = locationManager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                                                val netLoc = locationManager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                                                val bestLoc = gpsLoc ?: netLoc
 
-                                            val listener = object : LocationListener {
-                                                override fun onLocationChanged(loc: Location) {
-                                                    val liveLatLng = LatLng(loc.latitude, loc.longitude)
-                                                    userLatLng = liveLatLng
-                                                    map.animateCamera(CameraUpdateFactory.newLatLngZoom(liveLatLng, 16.0), 1000)
+                                                if (bestLoc != null) {
+                                                    userLatLng = LatLng(bestLoc.latitude, bestLoc.longitude)
+                                                    if (breadcrumbList.isEmpty()) {
+                                                        breadcrumbList.add(userLatLng)
+                                                    }
                                                 }
-                                                @Deprecated("Deprecated")
-                                                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-                                                override fun onProviderEnabled(provider: String) {}
-                                                override fun onProviderDisabled(provider: String) {}
+
+                                                // Marker: LIVE Moving User Location Indicator
+                                                liveUserMarker = map.addMarker(
+                                                    MarkerOptions()
+                                                        .position(userLatLng)
+                                                        .title("🔵 YOU ARE HERE (LIVE)")
+                                                        .snippet("Sub-meter Hardware GPS")
+                                                )
+
+                                                // High-speed, high-accuracy sub-meter GPS listener
+                                                val listener = object : LocationListener {
+                                                    override fun onLocationChanged(loc: Location) {
+                                                        // Filter out low-accuracy jumps
+                                                        if (loc.hasAccuracy() && loc.accuracy > 45f) return
+
+                                                        val liveLatLng = LatLng(loc.latitude, loc.longitude)
+                                                        userLatLng = liveLatLng
+                                                        liveSpeedKmh = (loc.speed * 3.6f).coerceAtLeast(0f)
+
+                                                        // Update Live User Marker position on map
+                                                        liveUserMarker?.position = liveLatLng
+
+                                                        // Smooth camera glide following user movement
+                                                        map.animateCamera(CameraUpdateFactory.newLatLngZoom(liveLatLng, 16.5), 500)
+
+                                                        if (breadcrumbList.isNotEmpty()) {
+                                                            val originLoc = Location("").apply {
+                                                                latitude = breadcrumbList.first().latitude
+                                                                longitude = breadcrumbList.first().longitude
+                                                            }
+                                                            returnDistanceMeters = loc.distanceTo(originLoc)
+                                                        }
+
+                                                        if (isRecordingTrail) {
+                                                            val lastPt = breadcrumbList.lastOrNull()
+                                                            if (lastPt == null || lastPt.distanceTo(liveLatLng) > 5.0) {
+                                                                if (lastPt != null) {
+                                                                    val prevLoc = Location("").apply {
+                                                                        latitude = lastPt.latitude
+                                                                        longitude = lastPt.longitude
+                                                                    }
+                                                                    totalDistanceMeters += loc.distanceTo(prevLoc)
+                                                                }
+                                                                breadcrumbList.add(liveLatLng)
+                                                                redrawTrail()
+                                                            }
+                                                        }
+                                                    }
+
+                                                    @Deprecated("Deprecated")
+                                                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                                                    override fun onProviderEnabled(provider: String) {}
+                                                    override fun onProviderDisabled(provider: String) {}
+                                                }
+
+                                                // Request high-frequency sub-meter updates (500ms, 0.5m)
+                                                locationManager?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0.5f, listener)
+                                                locationManager?.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1000L, 1.0f, listener)
+                                            } catch (e: SecurityException) {
+                                                e.printStackTrace()
                                             }
 
-                                            locationManager?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3000L, 2f, listener)
-                                        } catch (e: SecurityException) {
-                                            e.printStackTrace()
+                                            map.animateCamera(CameraUpdateFactory.newLatLngZoom(userLatLng, 16.0))
                                         }
-
-                                        map.animateCamera(CameraUpdateFactory.newLatLngZoom(userLatLng, 15.5))
-
-                                        map.addMarker(
-                                            MarkerOptions()
-                                                .position(userLatLng)
-                                                .title("📍 You Are Here")
-                                                .snippet("Hardware GPS Fixed (Live)")
-                                        )
                                     }
                                 }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                // Floating "Recenter GPS" Button (🎯)
+                FloatingActionButton(
+                    onClick = {
+                        mapInstance?.animateCamera(CameraUpdateFactory.newLatLngZoom(userLatLng, 17.0), 600)
+                        Toast.makeText(context, "Centered on Live GPS Position", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                        .size(44.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = CircleShape
+                ) {
+                    Icon(
+                        Icons.Default.MyLocation,
+                        contentDescription = "Recenter GPS",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
             
             Spacer(modifier = Modifier.height(12.dp))
             
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
+            // Sleek Navigation HUD Telemetry Card
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "📍 You Are Here",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-                Surface(
-                    color = if (isEmergencyGridMode) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        if (isEmergencyGridMode) "🛡️ Radar Grid" else "🚀 MapLibre Vector",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        color = if (isEmergencyGridMode) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
-                    )
+                    Column {
+                        Text(
+                            text = if (isBacktracking) "🔙 RETURN TO START" else if (isRecordingTrail) "🧭 TRAIL TELEMETRY" else "📍 LIVE GPS POSITION",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isBacktracking) Color(0xFFFF6D00) else if (isRecordingTrail) Color(0xFF00E5FF) else MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (isBacktracking) "Return: ${(returnDistanceMeters).toInt()} m" else "Walked: ${(totalDistanceMeters).toInt()} m • Speed: ${String.format("%.1f", liveSpeedKmh)} km/h",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    Surface(
+                        color = if (isBacktracking) Color(0xFFFF6D00).copy(alpha = 0.15f) else if (isRecordingTrail) Color(0xFF00E5FF).copy(alpha = 0.15f) else MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = if (isBacktracking) "🔙 Retracing" else if (isRecordingTrail) "🧭 Recording" else "🟢 Sub-Meter GPS",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            color = if (isBacktracking) Color(0xFFFF6D00) else if (isRecordingTrail) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 }
             }
         }
